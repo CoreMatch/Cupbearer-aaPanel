@@ -106,6 +106,7 @@ def cmd_ping(args) -> int:
     cfg = load_plugin_config(args.config)
     data = {
         "plugin_version": _plugin_version(),
+        "panel_version": "",
         "http_enabled": cfg.http_enabled,
         "secret_fingerprint": secret_fingerprint(cfg.secret),
         "project_allowlist": list(cfg.project_allowlist),
@@ -114,10 +115,19 @@ def cmd_ping(args) -> int:
     }
     try:
         data["panel"] = PanelProjectProvider(cfg.project_allowlist).self_test()
+        import public
+
+        version = getattr(public, "get_panel_version", None)
+        if callable(version):
+            data["panel_version"] = str(version())
     except GuardError as exc:
         data["panel_error"] = {"code": exc.code, "message": exc.message}
     except Exception as exc:  # noqa: BLE001
         data["panel_error"] = {"code": "incompatible", "message": str(exc)}
+    if data["panel_error"]:
+        data["code"] = data["panel_error"]["code"]
+        _print({"status": False, "msg": data["panel_error"]["message"], "data": data})
+        return 2
     _print({"status": True, "msg": "ok", "data": data})
     return 0
 
@@ -234,6 +244,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    args.config = os.path.abspath(args.config)
+    panel_root = "/www/server/panel"
+    panel_classes = os.path.join(panel_root, "class")
+    if args.command != "init-config" and os.path.isdir(panel_classes):
+        # Standalone CLI does not inherit the panel daemon's cwd or import paths.
+        os.chdir(panel_root)
+        sys.path[1:1] = [panel_classes, panel_root]
     return int(args.func(args))
 
 

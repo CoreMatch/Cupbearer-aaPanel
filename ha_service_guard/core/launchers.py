@@ -8,7 +8,7 @@ import tempfile
 from typing import List, Optional
 
 from .config import parse_env_file
-from .errors import CODE_EXE_MISMATCH, CODE_INVALID_REQUEST, CODE_START_FAILED, GuardError
+from .errors import CODE_EXE_MISMATCH, CODE_INCOMPATIBLE, CODE_INVALID_REQUEST, CODE_START_FAILED, GuardError
 from .models import ProjectConfig
 
 _FORBIDDEN_SHELL = ("\n", "\r", ";", "|", "&", ">", "<", "`", "$(")
@@ -113,15 +113,26 @@ class NativeLauncher:
 class PanelLauncher:
     """复用面板 goModel.start_project，让面板 pid 文件/状态保持一致。"""
 
-    def start(self, project: ProjectConfig) -> Optional[int]:
+    @staticmethod
+    def _dependencies():
         try:
             import public  # type: ignore
             from projectModel.goModel import main as go_model_main  # type: ignore
+
+            if not callable(getattr(go_model_main, "start_project", None)) or not callable(getattr(public, "dict_obj", None)):
+                raise AttributeError("start_project 或 public.dict_obj 不可用")
         except Exception as exc:  # noqa: BLE001
             raise GuardError(
-                CODE_START_FAILED,
+                CODE_INCOMPATIBLE,
                 "无法加载面板 goModel: {}".format(exc),
             )
+        return public, go_model_main
+
+    def validate(self) -> None:
+        self._dependencies()
+
+    def start(self, project: ProjectConfig) -> Optional[int]:
+        public, go_model_main = self._dependencies()
         try:
             model = go_model_main()
             args = public.dict_obj()

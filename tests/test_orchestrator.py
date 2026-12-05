@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest.mock import patch
 
 from core.errors import CODE_STOP_TIMEOUT, GuardError
-from core.launchers import CallableLauncher
+from core.launchers import CallableLauncher, PanelLauncher
 from core.lock import ProjectLock, project_lock_path
 from core.models import RestartRequest
 from core.orchestrator import RestartOrchestrator
@@ -133,6 +134,18 @@ class OrchestratorTest(TempDirMixin, unittest.TestCase):
         self.assertEqual(result.code, "hash_mismatch")
         self.assertEqual(spy.calls, 0)
         self.assertIsNone(proc.poll(), "预检哈希失败时不能停止旧进程")
+
+    def test_unavailable_panel_launcher_preserves_old_process(self):
+        exe = copy_binary(self.tmpdir, "svc")
+        proc = self.spawn([exe, "300"])
+        project = make_project(self.tmpdir, exe)
+        write_pid(project.pid_file, proc.pid)
+        engine = self._engine(project, PanelLauncher())
+        with patch.object(PanelLauncher, "validate", side_effect=GuardError("incompatible", "missing goModel")):
+            result = engine.restart(self._request(project))
+
+        self.assertEqual(result.code, "incompatible")
+        self.assertIsNone(proc.poll())
 
     def test_new_process_hash_mismatch_is_reported(self):
         exe = copy_binary(self.tmpdir, "svc")

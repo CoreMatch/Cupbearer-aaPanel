@@ -229,6 +229,9 @@ class RestartOrchestrator:
                 ctx["new_sha256"] = req.expected_sha256.lower()
                 return RestartResult(True, CODE_ALREADY_CURRENT, "目标版本已在运行", ctx)
 
+        if isinstance(self.launcher, PanelLauncher):
+            self.launcher.validate()
+
         if found.pids:
             started = time.monotonic()
             self.stop_fn(

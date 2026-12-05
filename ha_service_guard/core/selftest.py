@@ -6,6 +6,7 @@ import tempfile
 from .config import PluginConfig
 from .discovery import read_process
 from .errors import GuardError
+from .launchers import PanelLauncher
 
 
 def _check(name: str, ok: bool, detail: str = "") -> dict:
@@ -74,8 +75,7 @@ def run_self_test(cfg: PluginConfig, provider=None, launcher_mode: str = "panel"
 
     if launcher_mode == "panel":
         try:
-            import public  # noqa: F401
-            from projectModel.goModel import main  # noqa: F401
+            PanelLauncher().validate()
 
             checks.append(_check("panel_launcher", True, "goModel 可导入"))
         except Exception as exc:  # noqa: BLE001

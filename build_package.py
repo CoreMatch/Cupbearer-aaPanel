@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -35,7 +36,10 @@ def build(output: str = None) -> str:
         os.unlink(target)
 
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(zipfile.ZipInfo(name + "/"), b"")
+        root_entry = zipfile.ZipInfo(name + "/")
+        root_entry.create_system = 3  # Unix file attributes
+        root_entry.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
+        zf.writestr(root_entry, b"")
         for current, dirs, files in os.walk(PLUGIN_DIR):
             dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_DIRS)
             for filename in sorted(files):

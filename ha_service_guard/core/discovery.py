@@ -97,24 +97,30 @@ def read_pid_file(path: Optional[str]) -> Tuple[Optional[int], str]:
     return pid, "present"
 
 
-def _cmdline_real(info: ProcessInfo) -> str:
-    if not info.cmdline:
-        return ""
-    first = info.cmdline[0]
-    if not os.path.isabs(first):
-        first = os.path.join(info.cwd or "", first)
-    return os.path.realpath(first)
+def _release_executable(path: str, releases: str, binary: str) -> bool:
+    version_dir, name = os.path.split(path)
+    parent, version = os.path.split(version_dir)
+    return parent == releases and version not in ("", ".", "..") and name == binary
 
 
-def owns_process(info: ProcessInfo, expected_real: str, expected_lexical: str) -> bool:
-    exe_clean = strip_deleted(info.exe)
-    if exe_clean and os.path.realpath(exe_clean) == expected_real:
+def _managed_releases(configured: str, expected_real: str) -> Optional[str]:
+    current, binary = os.path.split(configured)
+    if os.path.basename(current) != "current":
+        return None
+    releases = os.path.join(os.path.realpath(os.path.dirname(current)), "releases")
+    if _release_executable(expected_real, releases, binary):
+        return releases
+    return None
+
+
+def owns_process(info: ProcessInfo, expected_real: str, releases: Optional[str]) -> bool:
+    if not info.exe or info.state == "Z":
+        return False
+    executable = strip_deleted(info.exe)
+    if executable == expected_real:
         return True
-    if info.exe and info.exe == expected_lexical:
-        return True
-    if _cmdline_real(info) == expected_real:
-        return True
-    return False
+    # /proc/<pid>/exe retains its release path after current is switched.
+    return releases is not None and _release_executable(executable, releases, os.path.basename(expected_real))
 
 
 def _descendants(root: int, all_procs: Dict[int, ProcessInfo]) -> List[int]:
@@ -142,12 +148,13 @@ def discover(
     snapshot: Optional[Dict[int, ProcessInfo]] = None,
 ) -> DiscoveryResult:
     expected_real = os.path.realpath(project.exe)
+    releases = _managed_releases(project.exe, expected_real)
     all_procs = snapshot if snapshot is not None else list_processes(proc_root)
     pid_file_pid, pid_file_state = read_pid_file(project.pid_file)
 
     if pid_file_pid is not None:
         info = all_procs.get(pid_file_pid)
-        if info is not None and not owns_process(info, expected_real, project.exe):
+        if info is not None and info.state != "Z" and not owns_process(info, expected_real, releases):
             raise GuardError(
                 CODE_PID_MISMATCH,
                 "pid 文件指向的进程不属于项目，拒绝 kill",
@@ -162,9 +169,9 @@ def discover(
     matched = {
         pid: info
         for pid, info in all_procs.items()
-        if pid != os.getpid() and owns_process(info, expected_real, project.exe)
+        if pid != os.getpid() and owns_process(info, expected_real, releases)
     }
-    if pid_file_pid is not None and pid_file_pid in all_procs and pid_file_pid not in matched:
+    if pid_file_pid == os.getpid() and pid_file_pid in all_procs:
         raise GuardError(
             CODE_PID_MISMATCH,
             "pid 文件指向的进程无法确认归属",
@@ -188,7 +195,7 @@ def discover(
         infos = {}
 
     stale = pid_file_state in ("missing", "invalid")
-    if pid_file_pid is not None and pid_file_pid not in all_procs:
+    if pid_file_pid is not None and pid_file_pid not in matched:
         stale = True
     reconciled = bool(pids) and (pid_file_pid is None or pid_file_pid not in matched)
 

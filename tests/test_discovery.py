@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import unittest
 
 from core.discovery import discover
@@ -19,6 +20,23 @@ class DiscoveryTest(TempDirMixin, unittest.TestCase):
         self.assertTrue(result.reconciled)
         self.assertEqual(result.pid_file_state, "missing")
         self.assertIn(proc.pid, result.pids)
+
+    def test_old_release_is_found_after_switch_with_or_without_pid_file(self):
+        releases = os.path.join(self.tmpdir, "releases")
+        old_dir = os.path.join(releases, "old")
+        new_dir = os.path.join(releases, "new")
+        os.makedirs(old_dir)
+        os.makedirs(new_dir)
+        old_exe = copy_binary(old_dir, "svc")
+        copy_binary(new_dir, "svc")
+        current = os.path.join(self.tmpdir, "current")
+        os.symlink(new_dir, current)
+        project = make_project(self.tmpdir, os.path.join(current, "svc"))
+        proc = self.spawn([old_exe, "300"])
+
+        self.assertEqual(discover(project).roots, [proc.pid])
+        write_pid(project.pid_file, proc.pid)
+        self.assertEqual(discover(project).roots, [proc.pid])
 
     def test_pid_file_points_to_unrelated_process(self):
         target = copy_binary(self.tmpdir, "target")

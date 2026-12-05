@@ -165,9 +165,9 @@ python3 -m unittest discover -s tests -t . -v
   （可用 `baremetal.process.panel.project_name` / `overrides.<项目>.panel_project` 改）。
   与面板实际显示名不一致时以面板为准，并在清单里显式声明。
 - **面板 Go 项目的 `project_exe` 必须指向软链** `/www/wwwroot/<root>/current/<bin>`：
-  插件对 `/proc/<pid>/exe` 与期望路径两侧都做 `realpath`，所以软链在版本切换前后
-  都稳定；扁平路径（如 `/www/wwwroot/ha/Armorial`）换版后必然 `exe_mismatch`。
-  现有生产全是扁平路径，首次纳管需逐个把面板项目改指软链。
+  让 `project_cmd` 也从该软链启动。切换软链后，守卫仍可识别同一部署根目录
+  `releases/<版本>/<bin>` 下的旧进程。首次从扁平路径迁移时，先用面板停止旧进程，
+  再将项目改指软链并纳管。
 - **只有 `project_type == go` 的面板项目可见**：JVM 插件类
   （MatchCoreArena-VelocityGate、BedwarsRel-MCA）永远进不了这条通道。
 - **Cupbearer 自己不纳管**：清单刻意不声明 `panel`，编排器从不重启自己

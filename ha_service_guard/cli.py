@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import uuid
+
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+if PLUGIN_DIR not in sys.path:
+    sys.path.insert(0, PLUGIN_DIR)
+
+from core.config import (  # noqa: E402
+    DEFAULT_CONFIG_PATH,
+    PluginConfig,
+    ensure_plugin_dirs,
+    load_plugin_config,
+    new_secret,
+    secret_fingerprint,
+    write_plugin_config,
+)
+from core.errors import GuardError  # noqa: E402
+from core.launchers import NativeLauncher, PanelLauncher  # noqa: E402
+from core.models import RestartRequest  # noqa: E402
+from core.orchestrator import RestartOrchestrator  # noqa: E402
+from core.panel_projects import PanelProjectProvider  # noqa: E402
+from core.selftest import run_self_test  # noqa: E402
+
+
+def _plugin_version() -> str:
+    try:
+        with open(os.path.join(PLUGIN_DIR, "info.json"), "r", encoding="utf-8") as fh:
+            return str(json.load(fh).get("versions", ""))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _print(payload) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def _exit_for(payload) -> int:
+    if isinstance(payload, dict):
+        data = payload.get("data") or {}
+        if payload.get("status") and (not isinstance(data, dict) or data.get("ok", True) is not False):
+            return 0
+    return 2
+
+
+def _orchestrator(cfg, start_mode: str) -> RestartOrchestrator:
+    ensure_plugin_dirs(cfg)
+    provider = PanelProjectProvider(cfg.project_allowlist)
+    launcher = NativeLauncher() if start_mode == "native" else PanelLauncher()
+    return RestartOrchestrator(provider, cfg, launcher=launcher)
+
+
+def _request_from_args(args) -> RestartRequest:
+    request_id = args.request_id or str(uuid.uuid4())
+    return RestartRequest(
+        project=args.project,
+        expected_exe=args.expected_exe,
+        expected_sha256=args.expected_sha256,
+        request_id=request_id,
+        stop_timeout_seconds=float(args.stop_timeout),
+        start_timeout_seconds=float(args.start_timeout),
+        health_url=args.health_url,
+        health_expect_status=int(args.health_status),
+        start_mode=args.start_mode,
+    )
+
+
+def cmd_init_config(args) -> int:
+    target = os.path.abspath(args.config)
+    if os.path.exists(target):
+        cfg = load_plugin_config(target)
+        _print(
+            {
+                "status": True,
+                "msg": "配置已存在，未覆盖",
+                "data": {"config_path": target, "secret_fingerprint": secret_fingerprint(cfg.secret)},
+            }
+        )
+        return 0
+    cfg = PluginConfig(
+        http_enabled=False,
+        ip_allowlist=["127.0.0.1"],
+        project_allowlist=[],
+        secret=new_secret(),
+        config_path=target,
+    )
+    ensure_plugin_dirs(cfg)
+    write_plugin_config(cfg, target)
+    _print(
+        {
+            "status": True,
+            "msg": "配置已初始化；请把 secret 安全地配置到 Cupbearer",
+            "data": {"config_path": target, "secret_fingerprint": secret_fingerprint(cfg.secret)},
+        }
+    )
+    return 0
+
+
+def cmd_ping(args) -> int:
+    cfg = load_plugin_config(args.config)
+    data = {
+        "plugin_version": _plugin_version(),
+        "http_enabled": cfg.http_enabled,
+        "secret_fingerprint": secret_fingerprint(cfg.secret),
+        "project_allowlist": list(cfg.project_allowlist),
+        "panel": None,
+        "panel_error": None,
+    }
+    try:
+        data["panel"] = PanelProjectProvider(cfg.project_allowlist).self_test()
+    except GuardError as exc:
+        data["panel_error"] = {"code": exc.code, "message": exc.message}
+    except Exception as exc:  # noqa: BLE001
+        data["panel_error"] = {"code": "incompatible", "message": str(exc)}
+    _print({"status": True, "msg": "ok", "data": data})
+    return 0
+
+
+def cmd_self_test(args) -> int:
+    cfg = load_plugin_config(args.config)
+    try:
+        provider = PanelProjectProvider(cfg.project_allowlist)
+    except Exception:  # noqa: BLE001
+        provider = None
+    result = run_self_test(cfg, provider=provider, launcher_mode=args.start_mode)
+    _print({"status": bool(result.get("ok")), "msg": "ok" if result.get("ok") else "self-test failed", "data": result})
+    return 0 if result.get("ok") else 2
+
+
+def cmd_list_projects(args) -> int:
+    cfg = load_plugin_config(args.config)
+    try:
+        _print(
+            {
+                "status": True,
+                "msg": "ok",
+                "data": {"projects": _orchestrator(cfg, args.start_mode).list_projects()},
+            }
+        )
+        return 0
+    except GuardError as exc:
+        _print({"status": False, "msg": exc.message, "data": {"code": exc.code, "detail": exc.detail}})
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        _print({"status": False, "msg": str(exc), "data": {"code": "incompatible"}})
+        return 2
+
+
+def _cmd_engine(args, action: str) -> int:
+    cfg = load_plugin_config(args.config)
+    req = _request_from_args(args)
+    try:
+        engine = _orchestrator(cfg, req.start_mode)
+        if action == "dry-run":
+            result = engine.dry_run(req)
+        elif action == "ensure":
+            result = engine.ensure(req)
+        else:
+            result = engine.restart(req)
+        payload = result.to_envelope()
+        _print(payload)
+        return 0 if result.status else 2
+    except GuardError as exc:
+        _print({"status": False, "msg": exc.message, "data": {"code": exc.code, "detail": exc.detail}})
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        _print({"status": False, "msg": str(exc), "data": {"code": "incompatible"}})
+        return 2
+
+
+def cmd_dry_run(args) -> int:
+    return _cmd_engine(args, "dry-run")
+
+
+def cmd_restart(args) -> int:
+    return _cmd_engine(args, "restart")
+
+
+def cmd_ensure(args) -> int:
+    return _cmd_engine(args, "ensure")
+
+
+def _add_engine_args(parser) -> None:
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--expected-exe", required=True)
+    parser.add_argument("--expected-sha256", required=True)
+    parser.add_argument("--request-id", default=None)
+    parser.add_argument("--stop-timeout", type=float, default=15.0)
+    parser.add_argument("--start-timeout", type=float, default=20.0)
+    parser.add_argument("--health-url", default=None)
+    parser.add_argument("--health-status", type=int, default=200)
+    parser.add_argument("--start-mode", choices=("panel", "native"), default="panel")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="HA 服务守卫：面板 Go 项目强校验重启")
+    parser.add_argument("--config", default=DEFAULT_CONFIG_PATH, help="插件配置文件路径")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init-config", help="初始化插件配置与 secret")
+    p.set_defaults(func=cmd_init_config)
+
+    p = sub.add_parser("ping", help="只读探活")
+    p.set_defaults(func=cmd_ping)
+
+    p = sub.add_parser("self-test", help="只读自检")
+    p.add_argument("--start-mode", choices=("panel", "native"), default="panel")
+    p.set_defaults(func=cmd_self_test)
+
+    p = sub.add_parser("list-projects", help="列出面板 Go 项目及进程状态")
+    p.add_argument("--start-mode", choices=("panel", "native"), default="panel")
+    p.set_defaults(func=cmd_list_projects)
+
+    p = sub.add_parser("dry-run", help="只读预检，不停止/启动")
+    _add_engine_args(p)
+    p.set_defaults(func=cmd_dry_run)
+
+    p = sub.add_parser("restart", help="强校验重启")
+    _add_engine_args(p)
+    p.set_defaults(func=cmd_restart)
+
+    p = sub.add_parser("ensure", help="幂等确保目标版本在运行")
+    _add_engine_args(p)
+    p.set_defaults(func=cmd_ensure)
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,10 @@
+{
+  "http_enabled": false,
+  "ip_allowlist": ["127.0.0.1"],
+  "project_allowlist": [],
+  "secret": "",
+  "stop_timeout_seconds": 15,
+  "start_timeout_seconds": 20,
+  "max_tested_panel_version": "",
+  "nonce_ttl_seconds": 600
+}

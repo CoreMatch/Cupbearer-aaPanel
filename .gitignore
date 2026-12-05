@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+dist/
+ha_service_guard/config.json
+ha_service_guard/run/
+ha_service_guard/logs/

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>HA 服务守卫</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #303133; padding: 18px; }
+    h2 { margin: 0 0 12px; font-size: 18px; }
+    h3 { margin: 20px 0 8px; font-size: 14px; }
+    code, pre { background: #f5f7fa; border-radius: 4px; }
+    code { padding: 2px 5px; }
+    pre { padding: 10px 12px; overflow: auto; line-height: 1.5; }
+    .warn { background: #fdf6ec; border-left: 3px solid #e6a23c; padding: 10px 12px; margin: 12px 0; }
+    .muted { color: #909399; font-size: 12px; }
+    table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+    td, th { border: 1px solid #ebeef5; padding: 7px 9px; text-align: left; font-size: 13px; }
+    th { background: #fafafa; }
+  </style>
+</head>
+<body>
+  <h2>HA 服务守卫</h2>
+  <p>为宝塔面板 Go 项目提供强校验重启。插件 <strong>不启动、不停止任何服务</strong>，只提供受控的重启能力。</p>
+
+  <div class="warn">
+    HTTP 模式默认关闭。推荐由 Cupbearer 在同一台机器上通过 CLI 调用；
+    只有确实需要远程调用时，才在 <code>config.json</code> 中开启 HTTP，并配置 IP 白名单与 secret。
+  </div>
+
+  <h3>配置文件</h3>
+  <p><code>/www/server/panel/plugin/ha_service_guard/config.json</code>（权限 0600）</p>
+  <table>
+    <tr><th>字段</th><th>说明</th></tr>
+    <tr><td>http_enabled</td><td>是否开启 HTTP 动态路由；默认 false</td></tr>
+    <tr><td>ip_allowlist</td><td>HTTP 模式允许的来源 IP/CIDR</td></tr>
+    <tr><td>project_allowlist</td><td>允许操作的面板 Go 项目名；为空表示全部拒绝</td></tr>
+    <tr><td>secret</td><td>HMAC-SHA256 共享密钥；安装时自动生成，不展示明文</td></tr>
+    <tr><td>stop_timeout_seconds</td><td>SIGTERM 等待时间，超时后 SIGKILL</td></tr>
+    <tr><td>start_timeout_seconds</td><td>等待新 PID / 健康探测的上限</td></tr>
+  </table>
+
+  <h3>本机 CLI（推荐）</h3>
+  <pre>/www/server/panel/pyenv/bin/python /www/server/panel/plugin/ha_service_guard/cli.py \
+  --config /www/server/panel/plugin/ha_service_guard/config.json \
+  dry-run --project &lt;面板项目名&gt; \
+  --expected-exe /www/wwwroot/.../app \
+  --expected-sha256 &lt;64位sha256&gt;</pre>
+
+  <h3>HTTP 动态路由（可选）</h3>
+  <pre>POST https://面板地址:端口/ha_service_guard/restart.json
+Content-Type: application/x-www-form-urlencoded
+
+project=&lt;项目名&gt;&amp;expected_exe=...&amp;expected_sha256=...&amp;request_id=...
+Header: X-HA-Ts / X-HA-Nonce / X-HA-Signature</pre>
+
+  <h3>安全边界</h3>
+  <ul>
+    <li>不接受任意路径、任意命令、任意项目；只操作 allowlist 内的面板 Go 项目。</li>
+    <li>HTTP 请求必须 HMAC 签名、时间窗 ±300 秒、nonce 防重放、IP 白名单、常量时间比较。</li>
+    <li>插件运行在面板 root 进程内；默认关闭 HTTP，避免扩大攻击面。</li>
+    <li>失败时返回明确 code；不会把面板的“成功”当作新二进制已生效。</li>
+  </ul>
+  <p class="muted">版本 1.0.0 · 安装后请运行一次 CLI self-test 与 dry-run。</p>
+</body>
+</html>

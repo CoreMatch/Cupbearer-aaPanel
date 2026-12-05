@@ -1,0 +1,9 @@
+{
+  "title": "HA 服务守卫",
+  "name": "ha_service_guard",
+  "ps": "为宝塔面板 Go 项目提供强校验重启：PID/EXE/哈希/端口/健康；HTTP 默认关闭，可由 Cupbearer 本地 CLI 调用。",
+  "versions": "1.0.0",
+  "checks": "/www/server/panel/plugin/ha_service_guard",
+  "author": "HA",
+  "home": ""
+}

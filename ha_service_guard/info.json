@@ -5,5 +5,5 @@
   "versions": "1.0.0",
   "checks": "/www/server/panel/plugin/ha_service_guard",
   "author": "HA",
-  "home": ""
+  "home": "https://github.com/CoreMatch/Cupbearer-aaPanel"
 }

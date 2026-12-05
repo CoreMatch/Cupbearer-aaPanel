@@ -35,6 +35,7 @@ def build(output: str = None) -> str:
         os.unlink(target)
 
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(zipfile.ZipInfo(name + "/"), b"")
         for current, dirs, files in os.walk(PLUGIN_DIR):
             dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_DIRS)
             for filename in sorted(files):

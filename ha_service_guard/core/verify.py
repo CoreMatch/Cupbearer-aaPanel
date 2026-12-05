@@ -137,18 +137,29 @@ def listening_pids(port: int, proc_root: str = "/proc") -> Set[int]:
     return pids
 
 
-def verify_port(port: Optional[int], allowed_pids: Iterable[int], proc_root: str = "/proc") -> List[int]:
+def verify_port(
+    port: Optional[int],
+    allowed_pids: Iterable[int],
+    proc_root: str = "/proc",
+    timeout: float = 0,
+) -> List[int]:
     if not port:
         return []
-    owners = sorted(listening_pids(int(port), proc_root))
     allowed = set(int(pid) for pid in allowed_pids)
-    if not allowed.intersection(owners):
-        raise GuardError(
-            CODE_PORT_NOT_OWNED,
-            "监听端口不属于新进程树",
-            detail={"port": int(port), "owners": owners, "allowed": sorted(allowed)},
-        )
-    return owners
+    deadline = time.monotonic() + max(0, timeout)
+    while True:
+        owners = sorted(listening_pids(int(port), proc_root))
+        if allowed.intersection(owners):
+            return owners
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.1, remaining))
+    raise GuardError(
+        CODE_PORT_NOT_OWNED,
+        "监听端口不属于新进程树",
+        detail={"port": int(port), "owners": owners, "allowed": sorted(allowed)},
+    )
 
 
 def health_check(
@@ -159,14 +170,14 @@ def health_check(
 ) -> None:
     if not url:
         return
-    deadline = time.time() + max(0.1, float(timeout))
+    deadline = time.monotonic() + max(0.0, float(timeout))
     last_error = ""
     while True:
-        remaining = deadline - time.time()
+        remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         try:
-            with urllib.request.urlopen(url, timeout=min(2.0, max(0.2, remaining))) as response:
+            with urllib.request.urlopen(url, timeout=min(2.0, remaining)) as response:
                 code = int(getattr(response, "status", response.getcode()))
                 if code == int(expected_status):
                     return
@@ -177,7 +188,7 @@ def health_check(
             last_error = "HTTP {}".format(exc.code)
         except Exception as exc:  # noqa: BLE001 - 健康探测需要汇总网络错误
             last_error = str(exc)
-        time.sleep(max(0.05, min(poll_interval, max(0.0, deadline - time.time()))))
+        time.sleep(max(0.0, min(poll_interval, deadline - time.monotonic())))
     raise GuardError(
         CODE_HEALTH_FAILED,
         "健康探测失败",
@@ -193,9 +204,9 @@ def wait_for_new_process(
     poll_interval: float = 0.1,
 ) -> DiscoveryResult:
     old = set(int(pid) for pid in old_pids)
-    deadline = time.time() + max(0.1, float(timeout))
+    deadline = time.monotonic() + max(0.0, float(timeout))
     last_error: Optional[GuardError] = None
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             result = discover(project, proc_root)
         except GuardError as exc:

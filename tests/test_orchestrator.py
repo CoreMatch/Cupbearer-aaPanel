@@ -168,6 +168,22 @@ class OrchestratorTest(TempDirMixin, unittest.TestCase):
         self.assertEqual(result.code, "hash_mismatch")
         self.assertEqual(result.data.get("new_pid") is not None, True)
 
+    def test_restart_waits_for_port_within_startup_budget(self):
+        exe = copy_binary(self.tmpdir, "svc")
+        project = make_project(self.tmpdir, exe, port=8080)
+        engine = self._engine(project, self._launcher_that_starts())
+        def listening(port, proc_root):
+            if listen.call_count == 1:
+                return set()
+            with open(project.pid_file) as pid_file:
+                return {int(pid_file.read())}
+
+        with patch("core.verify.listening_pids", side_effect=listening) as listen:
+            result = engine.restart(self._request(project))
+
+        self.assertTrue(result.status, result.to_envelope())
+        self.assertEqual(listen.call_count, 2)
+
     def test_ensure_already_current_does_not_restart(self):
         exe = copy_binary(self.tmpdir, "svc")
         proc = self.spawn([exe, "300"])

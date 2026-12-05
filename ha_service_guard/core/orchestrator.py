@@ -244,6 +244,7 @@ class RestartOrchestrator:
             self._step(ctx, "stop", True, "pids={}".format(found.pids), started)
 
         started = time.monotonic()
+        start_deadline = started + req.start_timeout_seconds
         try:
             self.launcher.start(project)
         except GuardError:
@@ -256,7 +257,7 @@ class RestartOrchestrator:
         new_found = self.wait_fn(
             project,
             ctx.get("old_pids") or [],
-            req.start_timeout_seconds,
+            start_deadline - time.monotonic(),
             proc_root=self.proc_root,
         )
         new_pid = new_found.root_pid
@@ -273,12 +274,17 @@ class RestartOrchestrator:
         self._step(ctx, "verify_exe_hash", True, "pid={}".format(new_pid), started)
 
         started = time.monotonic()
-        owners = self.port_fn(project.port, new_found.pids, proc_root=self.proc_root)
+        owners = self.port_fn(
+            project.port,
+            new_found.pids,
+            proc_root=self.proc_root,
+            timeout=start_deadline - time.monotonic(),
+        )
         ctx["port_owner_pids"] = owners
         self._step(ctx, "verify_port", True, "owners={}".format(owners), started)
 
         started = time.monotonic()
-        self.health_fn(req.health_url, req.health_expect_status, timeout=req.start_timeout_seconds)
+        self.health_fn(req.health_url, req.health_expect_status, timeout=start_deadline - time.monotonic())
         self._step(ctx, "health", True, req.health_url or "skipped", started)
 
         return RestartResult(True, CODE_OK, "重启成功并已强验证", ctx)

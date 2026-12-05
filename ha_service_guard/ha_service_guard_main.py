@@ -59,11 +59,11 @@ class ha_service_guard_main:
     def __init__(self):
         self.plugin_dir = PLUGIN_DIR
 
-    # 官方动态路由的权限钩子；同时每个方法内部再校验一次，避免钩子失效时裸奔。
+    # 路由钩子只校验签名，业务方法负责登记一次性 nonce。
     def _check(self, args):
-        return bool(self._authorize(args))
+        return bool(self._authorize(args, consume_nonce=False))
 
-    def _authorize(self, args) -> AuthResult:
+    def _authorize(self, args, *, consume_nonce: bool = True) -> AuthResult:
         cfg = load_plugin_config()
         if not cfg.http_enabled:
             return AuthResult(False, "unauthorized", "HTTP 模式未启用")
@@ -78,6 +78,7 @@ class ha_service_guard_main:
             request.path,
             request.headers,
             _args_dict(args),
+            consume_nonce=consume_nonce,
         )
 
     def _auth_error(self, auth: AuthResult) -> dict:

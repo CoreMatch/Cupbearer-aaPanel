@@ -127,6 +127,8 @@ def verify_http_request(
     headers: Mapping[str, Any],
     params: Dict[str, Any],
     now: Optional[float] = None,
+    *,
+    consume_nonce: bool = True,
 ) -> AuthResult:
     if not cfg.http_enabled:
         return AuthResult(False, "unauthorized", "HTTP 模式未启用")
@@ -155,7 +157,8 @@ def verify_http_request(
     if not hmac.compare_digest(expected, signature):
         return AuthResult(False, "unauthorized", "签名不匹配")
 
-    store = NonceStore(cfg.nonce_dir, cfg.nonce_ttl_seconds)
-    if not store.check_and_store(nonce, now=current):
-        return AuthResult(False, "unauthorized", "nonce 重放")
+    if consume_nonce:
+        store = NonceStore(cfg.nonce_dir, cfg.nonce_ttl_seconds)
+        if not store.check_and_store(nonce, now=current):
+            return AuthResult(False, "unauthorized", "nonce 重放")
     return AuthResult(True, "ok", "")

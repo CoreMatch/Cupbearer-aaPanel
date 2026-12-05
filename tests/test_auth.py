@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import sys
 import time
 import unittest
 import uuid
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from ha_service_guard import ha_service_guard_main as entrypoint
 
 from core.auth import sign, verify_http_request
 from core.config import PluginConfig, ensure_plugin_dirs
@@ -90,6 +96,17 @@ class AuthTest(TempDirMixin, unittest.TestCase):
     def test_valid_signature_is_accepted(self):
         result = self._verify(self._headers())
         self.assertTrue(result)
+
+    def test_route_hook_leaves_nonce_for_handler(self):
+        request = SimpleNamespace(
+            remote_addr="127.0.0.1", method="POST", path=self.path, headers=self._headers()
+        )
+        plugin = entrypoint.ha_service_guard_main()
+        with patch.dict(sys.modules, {"flask": SimpleNamespace(request=request)}):
+            with patch.object(entrypoint, "load_plugin_config", return_value=self.cfg):
+                self.assertTrue(plugin._check(self.params))
+                self.assertTrue(plugin._authorize(self.params))
+                self.assertFalse(plugin._authorize(self.params))
 
     def test_params_change_invalidates_signature(self):
         headers = self._headers()

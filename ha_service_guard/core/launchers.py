@@ -117,7 +117,12 @@ class PanelLauncher:
     def _dependencies():
         try:
             import public  # type: ignore
-            from projectModel.goModel import main as go_model_main  # type: ignore
+
+            try:
+                from projectModel.goModel import main as go_model_main  # type: ignore
+            except ImportError:
+                # 面板 8.x：模型改名到 projectModelV2 包
+                from projectModelV2.goModel import main as go_model_main  # type: ignore
 
             if not callable(getattr(go_model_main, "start_project", None)) or not callable(getattr(public, "dict_obj", None)):
                 raise AttributeError("start_project 或 public.dict_obj 不可用")
@@ -127,6 +132,27 @@ class PanelLauncher:
                 "无法加载面板 goModel: {}".format(exc),
             )
         return public, go_model_main
+
+    @staticmethod
+    def _succeeded(result) -> bool:
+        """面板 7.x 返回 status 布尔，8.x 返回 status 整数（0=成功）。"""
+        if not isinstance(result, dict):
+            return False
+        status = result.get("status")
+        if isinstance(status, bool):
+            return status
+        if isinstance(status, int):
+            return status == 0
+        return False
+
+    @staticmethod
+    def _failure_message(result) -> str:
+        if not isinstance(result, dict):
+            return str(result)
+        message = result.get("msg") or result.get("error_msg") or result.get("message")
+        if isinstance(message, dict):
+            message = message.get("result") or message
+        return str(message)
 
     def validate(self) -> None:
         self._dependencies()
@@ -140,11 +166,8 @@ class PanelLauncher:
             result = model.start_project(args)
         except Exception as exc:  # noqa: BLE001
             raise GuardError(CODE_START_FAILED, "面板 start_project 异常: {}".format(exc))
-        if not isinstance(result, dict) or not result.get("status"):
-            message = ""
-            if isinstance(result, dict):
-                message = str(result.get("msg") or result.get("error_msg") or result)
-            raise GuardError(CODE_START_FAILED, "面板 start_project 失败: {}".format(message))
+        if not self._succeeded(result):
+            raise GuardError(CODE_START_FAILED, "面板 start_project 失败: {}".format(self._failure_message(result)))
         return None
 
 

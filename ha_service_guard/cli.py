@@ -250,7 +250,12 @@ def main(argv=None) -> int:
     if args.command != "init-config" and os.path.isdir(panel_classes):
         # Standalone CLI does not inherit the panel daemon's cwd or import paths.
         os.chdir(panel_root)
-        sys.path[1:1] = [panel_classes, panel_root]
+        paths = [panel_classes, panel_root]
+        # 面板 8.x 把项目模型挪到了 class_v2/projectModelV2/。
+        classes_v2 = os.path.join(panel_root, "class_v2")
+        if os.path.isdir(classes_v2):
+            paths.append(classes_v2)
+        sys.path[1:1] = paths
     return int(args.func(args))
 
 

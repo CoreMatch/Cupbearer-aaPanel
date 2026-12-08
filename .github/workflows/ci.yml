@@ -1,0 +1,41 @@
+name: Build aaPanel plugin
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check Python sources and run tests
+        run: |
+          python -m compileall -q ha_service_guard
+          python -m unittest discover -s tests -t .
+      - name: Package aaPanel plugin
+        run: python build_package.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ha-service-guard-linux-${{ matrix.arch }}
+          path: dist/*.zip
+          if-no-files-found: error

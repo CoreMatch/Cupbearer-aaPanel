@@ -34,6 +34,11 @@ class ProjectLifecycle:
                 or os.path.commonpath((install_root, resolved)) != install_root):
             raise GuardError(CODE_INVALID_REQUEST, "项目路径必须位于已配置的部署根目录下")
 
+    @staticmethod
+    def _command(executable):
+        install_root = os.path.dirname(os.path.dirname(executable))
+        return "env -C {} {}".format(install_root, executable)
+
     def _marker(self, name, executable):
         value = "{}\n{}".format(name, executable)
         digest = hmac.new(self.config.secret.encode(), value.encode(), hashlib.sha256).hexdigest()
@@ -48,7 +53,7 @@ class ProjectLifecycle:
                 or not hmac.compare_digest(str(row.get("ps", "")), self._marker(name, executable))):
             raise GuardError(CODE_INVALID_REQUEST, "同名项目已存在，且未由 Cupbearer 创建")
         project = self.provider._to_project(row, self.provider._parse_config(row))
-        if project.exe != executable or project.cmd != executable:
+        if project.exe != executable or project.cmd not in (self._command(executable), executable):
             raise GuardError(CODE_INVALID_REQUEST, "面板项目的启动配置已变更")
         return row, project
 
@@ -113,7 +118,7 @@ class ProjectLifecycle:
             if not os.path.isfile(executable) or not os.access(executable, os.X_OK):
                 raise GuardError(CODE_INVALID_REQUEST, "项目可执行文件尚未就绪")
             self._call("create_project", {
-                "project_name": name, "project_exe": executable, "project_cmd": executable,
+                "project_name": name, "project_exe": executable, "project_cmd": self._command(executable),
                 "project_ps": self._marker(name, executable), "port": port, "run_user": "www",
                 "domains": [domain + ":80" for domain in domains], "bind_extranet": int(bool(domains)),
                 "is_power_on": 1, "release_firewall": 0,

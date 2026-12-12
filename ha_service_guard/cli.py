@@ -28,6 +28,7 @@ from core.models import RestartRequest  # noqa: E402
 from core.orchestrator import RestartOrchestrator  # noqa: E402
 from core.panel_projects import PanelProjectProvider  # noqa: E402
 from core.selftest import run_self_test  # noqa: E402
+from core.web import PanelWeb  # noqa: E402
 
 
 def _plugin_version() -> str:
@@ -216,6 +217,28 @@ def cmd_project_lifecycle(args) -> int:
         return 2
 
 
+def cmd_web(args) -> int:
+    try:
+        cfg = load_plugin_config(args.config)
+        payload = sys.stdin.read(1024 * 1024 + 1)
+        if len(payload) > 1024 * 1024:
+            raise ValueError()
+        plan = json.loads(payload)
+        if not isinstance(plan, dict):
+            raise ValueError()
+        ensure_plugin_dirs(cfg)
+        data = PanelWeb(cfg, PanelProjectProvider()).apply(plan, args.phase)
+        _print({"status": True, "msg": "ok", "data": data})
+        return 0
+    except GuardError as exc:
+        _print({"status": False, "msg": exc.message, "data": {"code": exc.code}})
+    except (KeyError, TypeError, ValueError):
+        _print({"status": False, "msg": "无效的站点或证书计划", "data": {"code": "invalid_request"}})
+    except Exception:
+        _print({"status": False, "msg": "无法完成面板站点操作", "data": {"code": "incompatible"}})
+    return 2
+
+
 def _add_engine_args(parser) -> None:
     parser.add_argument("--project", required=True)
     parser.add_argument("--expected-exe", required=True)
@@ -271,6 +294,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--expected-exe", required=True)
     p.add_argument("--panel-id", type=int, required=True)
     p.set_defaults(func=cmd_project_lifecycle)
+    p = sub.add_parser("apply-web", help="通过 stdin 接收本机静态站点和证书计划")
+    p.add_argument("--phase", choices=("check", "sites", "certificates"), required=True)
+    p.set_defaults(func=cmd_web)
     return parser
 
 

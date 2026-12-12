@@ -80,6 +80,12 @@ Set `lifecycle_root` in the plugin's `config.json` to the absolute deployment ro
 
 These operations are local CLI commands. The target panel must provide compatible Go project create and remove methods.
 
+## Static sites and imported certificates
+
+The rollout script can call `apply-web --phase check|sites|certificates` on the panel host. The command reads a JSON plan from stdin. A `static_sites` entry contains `domain` and an absolute `root` below `lifecycle_root`. Use the directory where the application writes its public output. Existing output stays in place. A matching site is reused on a repeated rollout.
+
+A `certificates` entry contains `domains`, `fullchain`, and `private_key`. Use absolute paths to local PEM files. OpenSSL validates the key and certificate, and the plugin checks that one certificate covers all aliases of each affected site. The panel must run Nginx and own the target domains through projects created by this plugin. The plugin verifies the certificate served on port 443 for every affected domain. Existing different certificates and ACME renewals are preserved.
+
 ## HTTP 模式（默认关闭）
 
 在 `config.json` 中设置：

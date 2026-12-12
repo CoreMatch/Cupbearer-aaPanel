@@ -23,6 +23,7 @@ from core.config import (  # noqa: E402
 )
 from core.errors import GuardError  # noqa: E402
 from core.launchers import NativeLauncher, PanelLauncher  # noqa: E402
+from core.lifecycle import ProjectLifecycle  # noqa: E402
 from core.models import RestartRequest  # noqa: E402
 from core.orchestrator import RestartOrchestrator  # noqa: E402
 from core.panel_projects import PanelProjectProvider  # noqa: E402
@@ -52,6 +53,7 @@ def _exit_for(payload) -> int:
 def _orchestrator(cfg, start_mode: str) -> RestartOrchestrator:
     ensure_plugin_dirs(cfg)
     provider = PanelProjectProvider(cfg.project_allowlist)
+    provider.allowlist.extend(ProjectLifecycle(cfg, provider).owned_projects())
     launcher = NativeLauncher() if start_mode == "native" else PanelLauncher()
     return RestartOrchestrator(provider, cfg, launcher=launcher)
 
@@ -196,6 +198,24 @@ def cmd_ensure(args) -> int:
     return _cmd_engine(args, "ensure")
 
 
+def cmd_project_lifecycle(args) -> int:
+    try:
+        cfg = load_plugin_config(args.config)
+        lifecycle = ProjectLifecycle(cfg, PanelProjectProvider())
+        if args.command == "remove-project":
+            data = lifecycle.remove(args.project, args.expected_exe, args.panel_id)
+        else:
+            data = lifecycle.ensure(args.project, args.expected_exe, args.port, args.domain, args.dry_run)
+        _print({"status": True, "msg": "ok", "data": data})
+        return 0
+    except GuardError as exc:
+        _print({"status": False, "msg": exc.message, "data": {"code": exc.code, "detail": exc.detail}})
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        _print({"status": False, "msg": str(exc), "data": {"code": "incompatible"}})
+        return 2
+
+
 def _add_engine_args(parser) -> None:
     parser.add_argument("--project", required=True)
     parser.add_argument("--expected-exe", required=True)
@@ -238,6 +258,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ensure", help="幂等确保目标版本在运行")
     _add_engine_args(p)
     p.set_defaults(func=cmd_ensure)
+    p = sub.add_parser("ensure-project", help="在面板登记 Cupbearer 管理的 Go 项目")
+    p.add_argument("--project", required=True)
+    p.add_argument("--expected-exe", required=True)
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--domain", action="append", default=[])
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_project_lifecycle)
+
+    p = sub.add_parser("remove-project", help="移除 Cupbearer 管理的面板项目并保留产物")
+    p.add_argument("--project", required=True)
+    p.add_argument("--expected-exe", required=True)
+    p.add_argument("--panel-id", type=int, required=True)
+    p.set_defaults(func=cmd_project_lifecycle)
     return parser
 
 

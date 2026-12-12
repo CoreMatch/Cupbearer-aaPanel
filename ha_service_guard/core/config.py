@@ -30,6 +30,7 @@ class PluginConfig:
     run_dir: str = DEFAULT_RUN_DIR
     log_dir: str = DEFAULT_LOG_DIR
     config_path: str = DEFAULT_CONFIG_PATH
+    lifecycle_root: str = ""
 
     @property
     def nonce_dir(self) -> str:
@@ -72,6 +73,7 @@ def load_plugin_config(path: Optional[str] = None) -> PluginConfig:
     cfg.ip_allowlist = [str(x) for x in (raw.get("ip_allowlist") or [])]
     cfg.project_allowlist = [str(x) for x in (raw.get("project_allowlist") or [])]
     cfg.secret = str(raw.get("secret") or "")
+    cfg.lifecycle_root = str(raw.get("lifecycle_root") or "")
     cfg.stop_timeout_seconds = _as_float(raw.get("stop_timeout_seconds"), 15.0)
     cfg.start_timeout_seconds = _as_float(raw.get("start_timeout_seconds"), 20.0)
     cfg.max_tested_panel_version = str(raw.get("max_tested_panel_version") or "")
@@ -116,6 +118,7 @@ def write_plugin_config(cfg: PluginConfig, path: Optional[str] = None) -> str:
     target = os.path.abspath(path or cfg.config_path)
     payload = {
         "http_enabled": cfg.http_enabled,
+        "lifecycle_root": cfg.lifecycle_root,
         "ip_allowlist": cfg.ip_allowlist,
         "project_allowlist": cfg.project_allowlist,
         "secret": cfg.secret,

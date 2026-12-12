@@ -32,7 +32,7 @@ Cupbearer-aaPanel/（原 Cupbearer/panel-plugin/）
 - **配置读取复用面板**：`panel_projects.py` 只读 `sites` / `project_config`。
 - **启动可选择复用 `goModel.start_project`**：默认 `start_mode=panel`，让面板 pid 文件/状态保持一致；如果项目目录不能接受 `chown -R`，用 `start_mode=native`。
 - **失败不自动回滚**：插件返回 `old_exe_path/old_sha256/old_pids`，由 Cupbearer 恢复旧产物后再调用一次。
-- **只做重启与验证**：只接受 `project_allowlist` 内的项目，只执行 `restart/ensure` 及其验证；不提供任意路径、任意命令执行，也不应被扩展成通用执行器。
+- The restart API checks the project allowlist. The local CLI can also restart projects created by Cupbearer after verifying their ownership marker.
 
 ## 失败码
 
@@ -69,6 +69,16 @@ $PY $PLUGIN/cli.py --config $PLUGIN/config.json restart \
 ```
 
 `restart` 总是重启；`ensure` 在目标哈希已在运行时返回 `already_current`；`dry-run` 只读。
+
+## Panel project lifecycle
+
+Set `lifecycle_root` in the plugin's `config.json` to the absolute deployment root for Cupbearer-managed projects. The default empty value disables project mutations. Keep the installation secret across plugin upgrades because ownership markers depend on it.
+
+- `ensure-project --project Demo --expected-exe /www/wwwroot/managed/demo/current/demo --port 9000 --domain demo.example.com --dry-run` checks whether the plugin can register the project.
+- Drop `--dry-run` after the release executable is in place. The panel registers and starts the project and can map the selected domains via HTTP. The command returns the panel project ID.
+- `remove-project --project Demo --expected-exe /www/wwwroot/managed/demo/current/demo --panel-id 42` checks the ownership marker and the panel project ID, stops the service, and delegates project removal to the panel. The release files and application data remain in place.
+
+These operations are local CLI commands. The target panel must provide compatible Go project create and remove methods.
 
 ## HTTP 模式（默认关闭）
 

@@ -1,4 +1,5 @@
 {
+  "lifecycle_root": "",
   "http_enabled": false,
   "ip_allowlist": ["127.0.0.1"],
   "project_allowlist": [],

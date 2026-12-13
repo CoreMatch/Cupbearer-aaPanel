@@ -3,6 +3,7 @@ name: Build aaPanel plugin
 on:
   push:
     branches: ['main']
+    tags: ['v*']
   pull_request:
     branches: ['main']
   workflow_dispatch:
@@ -39,3 +40,83 @@ jobs:
           name: ha-service-guard-linux-${{ matrix.arch }}
           path: dist/*.zip
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: ha-service-guard-linux-amd64
+          path: dist
+      - name: Check package against tag
+        run: |
+          set -euo pipefail
+          python - <<'PY' > /tmp/pkg.env
+          import hashlib
+          import json
+          import os
+          import zipfile
+          info = json.load(open('ha_service_guard/info.json', encoding='utf-8'))
+          name, version = str(info['name']), str(info['versions'])
+          tag = os.environ['GITHUB_REF_NAME']
+          if 'v' + version != tag:
+              raise SystemExit('tag %s does not match info.json version v%s' % (tag, version))
+          archive = os.path.join('dist', '{}-{}.zip'.format(name, version))
+          if not os.path.isfile(archive):
+              raise SystemExit('missing build artifact: ' + archive)
+          with zipfile.ZipFile(archive) as zf:
+              tops = {entry.split('/')[0] for entry in zf.namelist()}
+              if tops != {name}:
+                  raise SystemExit('zip top-level entries %s != %s' % (tops, name))
+              leaked = [e for e in zf.namelist()
+                        if '__pycache__' in e or e.endswith(('.pyc', '.pyo', '.tmp'))
+                        or e.split('/')[-1] == 'config.json']
+              if leaked:
+                  raise SystemExit('runtime files in package: %s' % leaked[:5])
+          digest = hashlib.sha256(open(archive, 'rb').read()).hexdigest()
+          print('PLUGIN_NAME=%s' % name)
+          print('PLUGIN_VERSION=%s' % version)
+          print('ARCHIVE=%s' % archive)
+          print('ARCHIVE_SHA256=%s' % digest)
+          PY
+          cat /tmp/pkg.env >> "$GITHUB_ENV"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          aaPanel plugin package ${PLUGIN_NAME}-${PLUGIN_VERSION}.zip
+          sha256: ${ARCHIVE_SHA256}
+          commit: ${GITHUB_SHA}
+
+          Build: python build_package.py (Python standard library only).
+          The package is pure Python and architecture neutral; the amd64 and arm64 CI builds
+          contain identical files, so a single canonical asset is published for panel import.
+          Import it from the panel store UI (third-party plugin import); see README.md for the
+          install and acceptance checklist.
+          EOF
+          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
+            echo "Release ${GITHUB_REF_NAME} already exists; keeping its assets."
+            if ! gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets[].name' | grep -qxF "$(basename "${ARCHIVE}")"; then
+              gh release upload "${GITHUB_REF_NAME}" "${ARCHIVE}"
+            fi
+          else
+            gh release create "${GITHUB_REF_NAME}" "${ARCHIVE}" \
+              --title "${PLUGIN_NAME} ${PLUGIN_VERSION}" \
+              --notes-file notes.md \
+              --target "${GITHUB_SHA}"
+          fi
+          gh release view "${GITHUB_REF_NAME}" --json tagName,targetCommitish,assets,url

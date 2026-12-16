@@ -28,6 +28,7 @@ from core.models import RestartRequest  # noqa: E402
 from core.orchestrator import RestartOrchestrator  # noqa: E402
 from core.panel_projects import PanelProjectProvider  # noqa: E402
 from core.selftest import run_self_test  # noqa: E402
+from core.site_caps import capabilities as site_capabilities  # noqa: E402
 from core.web import PanelWeb  # noqa: E402
 
 
@@ -127,6 +128,12 @@ def cmd_ping(args) -> int:
         data["panel_error"] = {"code": exc.code, "message": exc.message}
     except Exception as exc:  # noqa: BLE001
         data["panel_error"] = {"code": "incompatible", "message": str(exc)}
+    try:
+        data["site_capabilities"] = site_capabilities(
+            panel_build=data["panel_version"], plugin_revision=data["plugin_version"]
+        )
+    except Exception:  # noqa: BLE001
+        data["site_capabilities"] = None
     if data["panel_error"]:
         data["code"] = data["panel_error"]["code"]
         _print({"status": False, "msg": data["panel_error"]["message"], "data": data})

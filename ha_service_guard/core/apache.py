@@ -158,7 +158,8 @@ def render_block(site_id, root, spec):
 
     lines = [
         "# BEGIN HA-MANAGED " + site_id,
-        "    AllowOverride None",
+        # AllowOverride 只在 Directory/.htaccess 上下文合法，必须只出现在 <Directory> 内，
+        # 否则 apachectl -t 报 AH00526（AllowOverride not allowed in <VirtualHost> context）。
         '    <Directory "' + root + '">',
         "        Options -Indexes -ExecCGI",
         "        AllowOverride None",

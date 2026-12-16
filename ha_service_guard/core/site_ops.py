@@ -68,8 +68,10 @@ def _step_ok(step_id):
 
 
 def _succeeded(result):
+    # 宝塔/aaPanel AddSite 只返回 {"siteStatus": true, "siteId": N}，没有 status/msg 键
     return isinstance(result, dict) and (
-        result.get("status") is True or PanelLauncher._succeeded(result)
+        result.get("status") is True or result.get("siteStatus") is True
+        or PanelLauncher._succeeded(result)
     )
 
 
@@ -474,7 +476,8 @@ class SiteOps:
             panel_id = int(created["id"])
             if not producer:
                 self._panel_ok(self.web._site_call("SetPath", {"id": panel_id, "path": root}))
-                self._panel_ok(self.web._site_call("SetSiteRunPath", {"id": panel_id, "run_path": root}))
+                # 面板 SetSiteRunPath 读取 get.runPath（相对子目录，拼接到 sitePath 后），"/" 即站点根目录本身
+                self._panel_ok(self.web._site_call("SetSiteRunPath", {"id": panel_id, "runPath": "/"}))
                 created = self._owned_row(domain, root)
                 if created is None:
                     raise GuardError(CODE_INCOMPATIBLE, "站点根目录未按预期更新: " + domain)

@@ -110,6 +110,8 @@ class StubPanel:
                                "ps": fields["ps"], "project_type": "PHP"})
             self.domains.append({"pid": pid, "name": domain, "port": 80})
             self.regen_conf(domain)
+            # 真实面板 AddSite 只返回 siteStatus/siteId，没有 status/msg 键
+            return {"siteStatus": True, "siteId": pid}
         elif action == "SetPath":
             row = self._row(fields["id"])
             row["path"] = fields["path"]
@@ -269,7 +271,7 @@ class CreateTests(SiteOpsBase):
         self.assertEqual(add[0]["ftp"], "false")
         self.assertEqual(add[0]["sql"], "false")
         self.assertEqual(self.panel.actions("SetPath")[0]["path"], str(root))
-        self.assertEqual(self.panel.actions("SetSiteRunPath")[0]["run_path"], str(root))
+        self.assertEqual(self.panel.actions("SetSiteRunPath")[0]["runPath"], "/")
         self.assertFalse(os.path.exists(bootstrap))
         self.assertFalse(os.path.lexists(root))
         self.assertEqual(self.panel.sites[0]["path"], str(root))

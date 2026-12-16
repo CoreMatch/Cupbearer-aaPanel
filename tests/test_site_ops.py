@@ -75,6 +75,7 @@ class StubPanel:
         self.fail = {}
         self.cover_443_aliases = True
         self.delete_touches_root = False
+        self.bt_domain_shapes = False
 
     def conf_path(self, name):
         return self.panel_root / "vhost" / "apache" / (name + ".conf")
@@ -143,6 +144,9 @@ class StubPanel:
                 return {"status": False, "msg": "invalid webname/domain"}
             self.domains.append({"pid": fields["id"], "name": fields["domain"], "port": 80})
             self.regen_conf(row["name"])
+            if self.bt_domain_shapes:
+                return {"domains": [{"name": fields["domain"], "status": True, "msg": "添加成功"}],
+                        "not_ssl": [], "tip": ""}
         elif action == "DelDomain":
             row = self._row(fields["id"])
             if fields.get("webname") != row["name"] or not fields.get("domain"):
@@ -150,7 +154,15 @@ class StubPanel:
             self.domains = [d for d in self.domains
                             if not (int(d["pid"]) == int(fields["id"]) and d["name"] == fields["domain"])]
             self.regen_conf(row["name"])
+            if self.bt_domain_shapes:
+                return {"domains": [{"name": fields["domain"], "status": True, "msg": "删除成功"}]}
         elif action == "SetSSL":
+            # 宝塔 SetSSL 会按 666 重写证书文件，插件必须事后收回权限
+            cert_dir = self.panel_root / "vhost" / "cert" / fields["siteName"]
+            for fname in ("fullchain.pem", "privkey.pem"):
+                p = cert_dir / fname
+                if p.exists():
+                    os.chmod(str(p), 0o666)
             self.regen_conf(fields["siteName"])
         elif action == "HttpToHttps":
             path = self.conf_path(fields["siteName"])
@@ -419,6 +431,15 @@ class BindTests(SiteOpsBase):
                                            "execution_id": "e2", "step_id": "s1"})
         self.assertEqual(result["domains"], ["demo.example.com"])
 
+    def test_bind_accepts_bt_domains_shape_success(self):
+        # 宝塔 AddDomain 成功返回 {"domains":[{status:true}]}，无顶层 status，不得误判为失败
+        self.panel.bt_domain_shapes = True
+        result = self.run_op("site-bind", {"site_id": "demo", "add": ["alias.example.com"],
+                                           "execution_id": "e1", "step_id": "s1"})
+        self.assertEqual(result["action"], "bound")
+        self.assertEqual([d["name"] for d in self.panel.domains],
+                         ["demo.example.com", "alias.example.com"])
+
     def test_verify_failure_rolls_back_domains(self):
         self.panel.cover_443_aliases = False
         self.assert_code(CODE_SITE_VERIFY_FAILED, "site-bind",
@@ -641,6 +662,17 @@ class VerifyTests(SiteOpsBase):
         self.assertEqual(data["code"], CODE_SITE_VERIFY_FAILED)
         self.assertEqual(data["results"][0]["failures"], ["status"])
 
+    def test_expect_location_absolute_url_matches_path(self):
+        # Apache Redirect* 把相对目标渲染成绝对 URL，location 校验应按路径部分比较
+        self.probe_result.update({"status": 301, "location": "https://demo.example.com/armorial"})
+        data = self.verify({"domain": "demo.example.com", "expect_status": 301,
+                            "expect_location": "/armorial"})
+        self.assertTrue(data["ok"])
+        self.probe_result["location"] = "https://demo.example.com/elsewhere"
+        data = self.verify({"domain": "demo.example.com", "expect_status": 301,
+                            "expect_location": "/armorial"})
+        self.assertIn("location", data["results"][0]["failures"])
+
     def test_panel_default_page_detected(self):
         default_doc = self.root / "default.html"
         default_doc.write_bytes(b"panel default page\n")
@@ -689,6 +721,21 @@ class RestoreTests(SiteOpsBase):
         self.assertEqual(self.conf.read_text(), self.original)
         self.assertFalse(Path(self.ops._blocked_path("demo")).exists())
         self.assertIsNone(self.ops._journal_pending("demo"))
+
+    def test_restore_deletes_files_created_after_backup(self):
+        # 备份时不存在的文件（saved=null）：恢复语义是删除操作新建的文件，不得判为状态不一致
+        payload = {"execution_id": "e9", "step_id": "s9"}
+        directory = self.ops._recovery_dir(payload)
+        created = self.root / "created-after.pem"
+        files = self.ops._backup_files(directory, [str(created)])
+        self.ops._write_manifest(directory, "demo", "demo.example.com", files)
+        created.write_text("created by cert op\n")
+        self.ops._write_blocked("demo", "site-cert", {"stage": "validate"})
+        result = self.run_op("site-restore", {"site_id": "demo", "backup_dir": directory,
+                                              "execution_id": "r2", "step_id": "s1"})
+        self.assertEqual(result["action"], "restored")
+        self.assertFalse(created.exists())
+        self.assertFalse(Path(self.ops._blocked_path("demo")).exists())
 
     def test_pending_intent_blocks_mutations_but_inspect_reports_it(self):
         journal = Path(self.ops._journal_dir("demo"))
@@ -756,6 +803,15 @@ class PanelResultTests(unittest.TestCase):
     def test_message_extracts_return_message_result(self):
         self.assertEqual(site_ops._message({"status": -1, "message": {"result": "boom"}}), "boom")
         self.assertEqual(site_ops._message({"status": False, "msg": "bad"}), "bad")
+
+    def test_succeeded_and_message_handle_bt_domains_shape(self):
+        # 宝塔 AddDomain 返回 {"domains":[{name,status,msg}]}，没有顶层 status 键
+        ok = {"domains": [{"name": "a", "status": True, "msg": "添加成功"}], "not_ssl": [], "tip": "x"}
+        bad = {"domains": [{"name": "a", "status": False, "msg": "已被绑定"}]}
+        self.assertTrue(site_ops._succeeded(ok))
+        self.assertFalse(site_ops._succeeded(bad))
+        self.assertEqual(site_ops._message(bad), "已被绑定")
+        self.assertEqual(site_ops._message(ok), "")
 
 
 class CliSiteParserTests(unittest.TestCase):

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import time
+from urllib.parse import urlsplit
 
 from . import apache, site_caps, web
 from .auth import AUTH_SKEW_SECONDS, NonceStore
@@ -68,11 +69,17 @@ def _step_ok(step_id):
 
 
 def _succeeded(result):
+    if not isinstance(result, dict):
+        return False
     # 宝塔/aaPanel AddSite 只返回 {"siteStatus": true, "siteId": N}，没有 status/msg 键
-    return isinstance(result, dict) and (
-        result.get("status") is True or result.get("siteStatus") is True
-        or PanelLauncher._succeeded(result)
-    )
+    if result.get("status") is True or result.get("siteStatus") is True:
+        return True
+    # 宝塔 AddDomain 成功时返回 {"domains":[{"name":..,"status":true,"msg":"添加成功"}],
+    # "not_ssl":[..],"tip":..}，没有顶层 status；逐域判定，全部成功才算成功。
+    domains = result.get("domains")
+    if isinstance(domains, list) and domains and "status" not in result:
+        return all(isinstance(d, dict) and d.get("status") is True for d in domains)
+    return PanelLauncher._succeeded(result)
 
 
 def _message(result):
@@ -81,6 +88,12 @@ def _message(result):
         # aaPanel v2 public.return_message 把文案包在 message.result 里
         if isinstance(msg, dict):
             msg = msg.get("result") or ""
+        # 宝塔 AddDomain 失败时文案在 domains[].msg
+        if not msg and isinstance(result.get("domains"), list):
+            msg = "; ".join(
+                str(d.get("msg")) for d in result["domains"]
+                if isinstance(d, dict) and d.get("status") is not True and d.get("msg")
+            )
         return str(msg)[:200]
     return ""
 
@@ -717,6 +730,10 @@ class SiteOps:
                 self._panel_ok(self.web._site_call("HttpToHttps", {"siteName": record["panel_name"]}))
             elif mode_flag is False:
                 self._panel_ok(self.web._site_call("CloseToHttps", {"siteName": record["panel_name"]}))
+            # 面板 SetSSL 会按 666 重写证书文件，私钥必须回到 0600。
+            for cert_path in (fullchain, privkey):
+                if os.path.isfile(cert_path):
+                    os.chmod(cert_path, 0o600)
             text = self._strip_panel_php(record["panel_name"])
             if apache.unmanaged_conflicts(text, site_id):
                 raise GuardError(CODE_SITE_POLICY_DENIED, "证书配置后出现 unmanaged 指令，拒绝继续")
@@ -804,8 +821,14 @@ class SiteOps:
                     failures.append("body_sha256")
                 if "expect_content_type" in check and got["content_type"] != str(check["expect_content_type"]).lower():
                     failures.append("content_type")
-                if "expect_location" in check and got["location"] != check["expect_location"]:
-                    failures.append("location")
+                if "expect_location" in check:
+                    want = str(check["expect_location"])
+                    loc = got["location"]
+                    # Apache Redirect* 会把相对目标渲染为绝对 URL，按路径部分比较。
+                    if loc.startswith(("http://", "https://")):
+                        loc = urlsplit(loc).path or "/"
+                    if loc != want:
+                        failures.append("location")
                 if default_digest and got["body_sha256"] == default_digest:
                     failures.append("panel_default_page")
             results.append({"domain": domain, "port": port, "path": path,
@@ -831,8 +854,8 @@ class SiteOps:
             files = manifest["files"]
             for entry in files:
                 if not entry.get("saved"):
-                    if os.path.exists(entry["orig"]):
-                        raise GuardError(CODE_SITE_RECOVERY_FAILED, "备份记录与当前文件状态不一致")
+                    # 备份时不存在的文件：恢复语义就是删除操作后新建的文件，
+                    # 现存与否不作为拒绝条件（删除由 _restore_files 执行）。
                     continue
                 if os.path.realpath(entry["saved"]) != entry["saved"] or not entry["saved"].startswith(directory + os.sep):
                     raise GuardError(CODE_SITE_RECOVERY_FAILED, "备份文件路径越界")

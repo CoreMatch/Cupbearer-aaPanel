@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -91,9 +92,13 @@ class StubPanel:
             if aliases and (port == 80 or self.cover_443_aliases):
                 alias_line = "    ServerAlias " + " ".join(aliases) + "\n"
             ssl_line = "    SSLEngine on\n" if port == 443 else ""
+            # 真实面板每次生成 conf 都注入默认 php-cgi-00 处理块
+            php = ('    #PHP\n    <FilesMatch \\.php$>\n'
+                   '            SetHandler "proxy:unix:/tmp/php-cgi-00.sock|fcgi://localhost"\n'
+                   '    </FilesMatch>\n')
             blocks.append(
-                "<VirtualHost *:{}>\n    ServerName {}\n{}    DocumentRoot \"{}\"\n{}</VirtualHost>\n".format(
-                    port, row["name"], alias_line, row["path"], ssl_line))
+                "<VirtualHost *:{}>\n    ServerName {}\n{}    DocumentRoot \"{}\"\n{}{}</VirtualHost>\n".format(
+                    port, row["name"], alias_line, row["path"], ssl_line, php))
         path = self.conf_path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(blocks))
@@ -113,6 +118,9 @@ class StubPanel:
             # 真实面板 AddSite 只返回 siteStatus/siteId，没有 status/msg 键
             return {"siteStatus": True, "siteId": pid}
         elif action == "SetPath":
+            # 真实面板 SetPath 要求目标目录已存在
+            if not os.path.exists(fields["path"]):
+                return {"status": False, "msg": "path not exists"}
             row = self._row(fields["id"])
             row["path"] = fields["path"]
             self.regen_conf(row["name"])
@@ -129,13 +137,37 @@ class StubPanel:
             except OSError:
                 pass
         elif action == "AddDomain":
-            name = json.loads(fields["webname"])["domain"]
-            self.domains.append({"pid": fields["id"], "name": name, "port": 80})
-            self.regen_conf(self._row(fields["id"])["name"])
+            # 真实面板校验 id/webname(主域名)/domain(新域名)
+            row = self._row(fields["id"])
+            if fields.get("webname") != row["name"] or not fields.get("domain"):
+                return {"status": False, "msg": "invalid webname/domain"}
+            self.domains.append({"pid": fields["id"], "name": fields["domain"], "port": 80})
+            self.regen_conf(row["name"])
         elif action == "DelDomain":
+            row = self._row(fields["id"])
+            if fields.get("webname") != row["name"] or not fields.get("domain"):
+                return {"status": False, "msg": "invalid webname/domain"}
             self.domains = [d for d in self.domains
                             if not (int(d["pid"]) == int(fields["id"]) and d["name"] == fields["domain"])]
-            self.regen_conf(self._row(fields["id"])["name"])
+            self.regen_conf(row["name"])
+        elif action == "SetSSL":
+            self.regen_conf(fields["siteName"])
+        elif action == "HttpToHttps":
+            path = self.conf_path(fields["siteName"])
+            text = path.read_text()
+            if "#HTTP_TO_HTTPS_START" not in text:
+                block = ("#HTTP_TO_HTTPS_START\n<IfModule mod_rewrite.c>\n"
+                         "    RewriteEngine on\n    RewriteCond %{SERVER_PORT} !^443$\n"
+                         "    RewriteRule (.*) https://%{SERVER_NAME}$1 [L,R=301]\n"
+                         "</IfModule>\n#HTTP_TO_HTTPS_END\n")
+                path.write_text(text.replace("<VirtualHost *:80>\n", "<VirtualHost *:80>\n" + block, 1))
+            # aaPanel v2 public.return_message：status 整数 0 + message.result
+            return {"status": 0, "message": {"result": "ok"}}
+        elif action == "CloseToHttps":
+            path = self.conf_path(fields["siteName"])
+            path.write_text(re.sub(r"#HTTP_TO_HTTPS_START.*?#HTTP_TO_HTTPS_END\n?", "",
+                                   path.read_text(), flags=re.DOTALL))
+            return {"status": 0, "message": {"result": "ok"}}
         return {"status": True, "msg": "ok"}
 
     def actions(self, name):
@@ -273,7 +305,9 @@ class CreateTests(SiteOpsBase):
         self.assertEqual(self.panel.actions("SetPath")[0]["path"], str(root))
         self.assertEqual(self.panel.actions("SetSiteRunPath")[0]["runPath"], "/")
         self.assertFalse(os.path.exists(bootstrap))
-        self.assertFalse(os.path.lexists(root))
+        # SetPath 需要根目录存在：插件创建空目录，但不写入任何文件
+        self.assertTrue(root.is_dir())
+        self.assertEqual(os.listdir(root), [])
         self.assertEqual(self.panel.sites[0]["path"], str(root))
         record = json.loads((Path(self.cfg.run_dir) / "sites" / "demo.json").read_text())
         self.assertFalse(record["producer_bound"])
@@ -337,6 +371,27 @@ class CreateTests(SiteOpsBase):
         self.assertEqual(result["action"], "unchanged")
         self.assertEqual(len(self.panel.actions("AddSite")), 1)
 
+    def test_create_strips_panel_php_block(self):
+        self.create_site()
+        conf = self.panel.conf_path("demo.example.com").read_text()
+        self.assertNotIn("php-cgi-00", conf)
+        self.assertNotIn("#PHP", conf)
+
+    def test_producer_create_strips_panel_php_block(self):
+        self.create_site(producer=True)
+        self.assertNotIn("php-cgi-00", self.panel.conf_path("demo.example.com").read_text())
+
+    def test_setpath_runpath_failure_rolls_back_created_root(self):
+        self.panel.fail["SetSiteRunPath"] = {"status": False, "msg": "run path failed"}
+        root = self.root / "sites" / "demo"
+        self.assert_code(CODE_INCOMPATIBLE, "site-create",
+                         {"site_id": "demo", "domain": "demo.example.com", "root": str(root),
+                          "execution_id": "e1", "step_id": "s1"})
+        self.assertFalse(os.path.lexists(root))
+        self.assertFalse(os.path.lexists(str(root) + ".ha-bootstrap"))
+        self.assertEqual(self.panel.sites, [])
+        self.assertIsNone(self.ops._journal_pending("demo"))
+
 
 class BindTests(SiteOpsBase):
     def setUp(self):
@@ -371,6 +426,21 @@ class BindTests(SiteOpsBase):
                           "execution_id": "e1", "step_id": "s1"})
         self.assertEqual([d["name"] for d in self.panel.domains], ["demo.example.com"])
         self.assertIsNone(self.ops._journal_pending("demo"))
+        self.assertNotIn("php-cgi-00", self.panel.conf_path("demo.example.com").read_text())
+
+    def test_bind_sends_panel_fields_and_strips_regenerated_php(self):
+        self.run_op("site-bind", {"site_id": "demo", "add": ["alias.example.com"],
+                                  "execution_id": "e1", "step_id": "s1"})
+        add = self.panel.actions("AddDomain")[0]
+        self.assertEqual(add["webname"], "demo.example.com")
+        self.assertEqual(add["domain"], "alias.example.com")
+        self.assertNotIn("php-cgi-00", self.panel.conf_path("demo.example.com").read_text())
+        self.run_op("site-bind", {"site_id": "demo", "remove": ["alias.example.com"],
+                                  "execution_id": "e2", "step_id": "s1"})
+        remove = self.panel.actions("DelDomain")[0]
+        self.assertEqual(remove["webname"], "demo.example.com")
+        self.assertEqual(remove["domain"], "alias.example.com")
+        self.assertEqual(remove["port"], 80)
 
 
 class ConfigureTests(SiteOpsBase):
@@ -416,6 +486,35 @@ class ConfigureTests(SiteOpsBase):
         self.assertEqual(ctx.exception.code, CODE_INCOMPATIBLE)
         self.assertEqual(self.conf.read_text(), self.original)
         self.assertIsNone(self.ops._journal_pending("demo"))
+
+    def test_custom_php_handler_still_conflicts(self):
+        self.conf.write_text(self.original.replace(
+            "</VirtualHost>",
+            '    #PHP\n    <FilesMatch \\.php$>\n'
+            '            SetHandler "proxy:unix:/tmp/php-cgi-74.sock|fcgi://localhost"\n'
+            '    </FilesMatch>\n</VirtualHost>', 1))
+        exc = self.assert_code(CODE_SITE_POLICY_DENIED, "site-configure",
+                               {"site_id": "demo", "spec": self.spec,
+                                "execution_id": "e1", "step_id": "s1"})
+        self.assertTrue(exc.detail["conflicts"])
+
+    def test_exact_https_redirect_block_is_exempt(self):
+        block = ("#HTTP_TO_HTTPS_START\n<IfModule mod_rewrite.c>\n"
+                 "    RewriteEngine on\n    RewriteCond %{SERVER_PORT} !^443$\n"
+                 "    RewriteRule (.*) https://%{SERVER_NAME}$1 [L,R=301]\n"
+                 "</IfModule>\n#HTTP_TO_HTTPS_END\n")
+        self.conf.write_text(self.original.replace("</VirtualHost>", block + "</VirtualHost>", 1))
+        self.assertEqual(self.configure()["action"], "configured")
+
+    def test_tampered_https_redirect_block_denied(self):
+        block = ("#HTTP_TO_HTTPS_START\n<IfModule mod_rewrite.c>\n"
+                 "    RewriteEngine on\n    RewriteCond %{SERVER_PORT} !^443$\n"
+                 "    RewriteRule (.*) https://evil.example.com$1 [L,R=301]\n"
+                 "</IfModule>\n#HTTP_TO_HTTPS_END\n")
+        self.conf.write_text(self.original.replace("</VirtualHost>", block + "</VirtualHost>", 1))
+        self.assert_code(CODE_SITE_POLICY_DENIED, "site-configure",
+                         {"site_id": "demo", "spec": self.spec,
+                          "execution_id": "e1", "step_id": "s1"})
 
     def test_failed_rollback_blocks_site_until_restore(self):
         self.runner.configtest_failures = -1
@@ -479,6 +578,33 @@ class CertTests(SiteOpsBase):
         exc = self.assert_code(CODE_SITE_TLS_INVALID, "site-cert", body)
         self.assertNotIn("PRIVATE KEY", exc.message + str(exc.detail))
         self.assertEqual(self.panel.actions("SetSSL"), [])
+
+    def test_cert_keeps_https_block_and_strips_php(self):
+        with patch.object(PanelWeb, "_served_certificate", return_value=self.leaf):
+            self.run_op("site-cert", self.cert_body(http_to_https=True))
+        conf = self.panel.conf_path("demo.example.com").read_text()
+        self.assertIn("#HTTP_TO_HTTPS_START", conf)
+        self.assertIn("#HTTP_TO_HTTPS_END", conf)
+        self.assertNotIn("php-cgi-00", conf)
+
+    def test_close_to_https_removes_redirect_block(self):
+        other = self.root / "cert2"
+        other.mkdir()
+        cert2, key2 = generate_cert(other)
+        leaf2 = subprocess.run(["openssl", "x509", "-outform", "DER"], input=cert2.encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
+        # 每次 install 前后各探测一次证书：旧证书 → 旧证书 → 旧证书 → 新证书
+        answers = iter([self.leaf, self.leaf, self.leaf, leaf2])
+        body2 = self.cert_body(exec_id="e2", http_to_https=False)
+        body2["cert_pem"], body2["key_pem"] = cert2, key2
+        with patch.object(PanelWeb, "_served_certificate", side_effect=lambda domain: next(answers)):
+            self.run_op("site-cert", self.cert_body(http_to_https=True))
+            result = self.run_op("site-cert", body2)
+        self.assertEqual(result["action"], "installed")
+        self.assertEqual(len(self.panel.actions("CloseToHttps")), 1)
+        conf = self.panel.conf_path("demo.example.com").read_text()
+        self.assertNotIn("HTTP_TO_HTTPS", conf)
+        self.assertNotIn("php-cgi-00", conf)
 
     def test_already_served_certificate_is_unchanged(self):
         with patch.object(PanelWeb, "_served_certificate", return_value=self.leaf):
@@ -618,6 +744,18 @@ class RemoveTests(SiteOpsBase):
         self.assertTrue(result["content_preserved"])
         self.assertEqual((root / "index.html").read_text(), "producer output")
         self.assertEqual(sorted(os.listdir(root)), ["index.html"])
+
+
+class PanelResultTests(unittest.TestCase):
+    def test_status_zero_accepted_and_false_rejected(self):
+        self.assertTrue(site_ops._succeeded({"status": 0, "message": {"result": "ok"}}))
+        self.assertFalse(site_ops._succeeded({"status": False}))
+        self.assertFalse(site_ops._succeeded({"status": -1}))
+        self.assertTrue(site_ops._succeeded({"siteStatus": True, "siteId": 1}))
+
+    def test_message_extracts_return_message_result(self):
+        self.assertEqual(site_ops._message({"status": -1, "message": {"result": "boom"}}), "boom")
+        self.assertEqual(site_ops._message({"status": False, "msg": "bad"}), "bad")
 
 
 class CliSiteParserTests(unittest.TestCase):

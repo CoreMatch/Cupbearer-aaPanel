@@ -47,6 +47,21 @@ class BlockTests(unittest.TestCase):
         self.assertNotIn("RewriteRule", block)
         self.assertNotIn("ProxyPass", block)
 
+    def test_allow_override_only_inside_directory(self):
+        # Apache 2.4 中 AllowOverride 在 <VirtualHost> 上下文非法（AH00526），
+        # owned 块里只允许出现在 <Directory> 内部。
+        for spec in ({"routing": "static"}, {"routing": "spa", "spa_routes": ["/app"]}):
+            block = apache.render_block("demo", ROOT, spec)
+            inside = False
+            for line in block.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("<Directory"):
+                    inside = True
+                elif stripped.startswith("</Directory>"):
+                    inside = False
+                elif stripped.startswith("AllowOverride"):
+                    self.assertTrue(inside, "AllowOverride 出现在 <Directory> 之外: %r" % line)
+
     def test_spa_block_requires_routes_and_excludes(self):
         block = apache.render_block("demo", ROOT, {
             "routing": "spa", "spa_routes": ["/app", "/settings"],

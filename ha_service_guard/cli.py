@@ -29,6 +29,7 @@ from core.orchestrator import RestartOrchestrator  # noqa: E402
 from core.panel_projects import PanelProjectProvider  # noqa: E402
 from core.selftest import run_self_test  # noqa: E402
 from core.site_caps import capabilities as site_capabilities  # noqa: E402
+from core.site_ops import SiteOps  # noqa: E402
 from core.web import PanelWeb  # noqa: E402
 
 
@@ -246,6 +247,36 @@ def cmd_web(args) -> int:
     return 2
 
 
+def cmd_site(args) -> int:
+    try:
+        cfg = load_plugin_config(args.config)
+        raw = sys.stdin.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError()
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError()
+        ensure_plugin_dirs(cfg)
+        try:
+            import public
+
+            panel_build = str(public.get_panel_version())
+        except Exception:  # noqa: BLE001
+            panel_build = ""
+        ops = SiteOps(cfg, PanelProjectProvider(), panel_build=panel_build,
+                      plugin_revision=_plugin_version())
+        data = ops.run(args.op, payload)
+        _print({"status": True, "msg": "ok", "data": data})
+        return _exit_for({"status": True, "data": data})
+    except GuardError as exc:
+        _print({"status": False, "msg": exc.message, "data": {"code": exc.code, "detail": exc.detail}})
+    except (KeyError, TypeError, ValueError):
+        _print({"status": False, "msg": "无效的站点操作请求", "data": {"code": "invalid_request"}})
+    except Exception:  # noqa: BLE001
+        _print({"status": False, "msg": "无法完成站点操作", "data": {"code": "incompatible"}})
+    return 2
+
+
 def _add_engine_args(parser) -> None:
     parser.add_argument("--project", required=True)
     parser.add_argument("--expected-exe", required=True)
@@ -304,6 +335,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("apply-web", help="通过 stdin 接收本机静态站点和证书计划")
     p.add_argument("--phase", choices=("check", "sites", "certificates"), required=True)
     p.set_defaults(func=cmd_web)
+    p = sub.add_parser("site", help="通过 stdin 接收签名的 Apache 静态站点 typed 操作")
+    p.add_argument("--op", required=True)
+    p.set_defaults(func=cmd_site)
     return parser
 
 

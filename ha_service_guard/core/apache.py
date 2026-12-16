@@ -17,6 +17,24 @@ _CONFLICT_RE = re.compile(
     r"RedirectMatch|Redirect|SetHandler|AddHandler)\b(.*)$",
     re.IGNORECASE | re.MULTILINE,
 )
+# 面板 apacheAdd/SetSSL/AddDomain 等构造器每次生成 conf 都注入 php-cgi-00 处理块。
+# 仅严格匹配面板默认 PHP-00 模板；自定义 handler（如 php-cgi-74）仍视为冲突。
+_PANEL_PHP_RE = re.compile(
+    r"[ \t]*#PHP[ \t]*\n"
+    r"[ \t]*<FilesMatch\s+\\\.php\$>[ \t]*\n"
+    r'[ \t]*SetHandler\s+"proxy:unix:/tmp/php-cgi-00\.sock\|fcgi://localhost"[ \t]*\n'
+    r"[ \t]*</FilesMatch>[ \t]*\n?"
+)
+# HttpToHttps 注入的标准强制跳转块：内容逐字匹配（容忍缩进差异），被改动则不豁免。
+_PANEL_HTTPS_RE = re.compile(
+    r"[ \t]*#HTTP_TO_HTTPS_START[ \t]*\n"
+    r"[ \t]*<IfModule\s+mod_rewrite\.c>[ \t]*\n"
+    r"[ \t]*RewriteEngine\s+on[ \t]*\n"
+    r"[ \t]*RewriteCond\s+%\{SERVER_PORT\}\s+!\^443\$[ \t]*\n"
+    r"[ \t]*RewriteRule\s+\(\.\*\)\s+https://%\{SERVER_NAME\}\$1\s+\[L,R=301\][ \t]*\n"
+    r"[ \t]*</IfModule>[ \t]*\n"
+    r"[ \t]*#HTTP_TO_HTTPS_END[ \t]*\n?"
+)
 
 
 def valid_site_id(site_id):
@@ -73,9 +91,24 @@ def parse_vhosts(text):
     return vhosts
 
 
+def strip_panel_php(text):
+    """剥除面板注入的默认 php-cgi-00 处理块；其他 PHP handler 原样保留。"""
+    return _PANEL_PHP_RE.sub("", text)
+
+
+def strip_panel_https_redirect(text):
+    """剥除面板 HttpToHttps 注入的标准强制跳转块（内容必须逐字匹配）。"""
+    return _PANEL_HTTPS_RE.sub("", text)
+
+
 def unmanaged_conflicts(text, site_id):
-    """owned 块之外的 rewrite/proxy/redirect/handler 一律视为不兼容，阻止而非覆盖。"""
+    """owned 块之外的 rewrite/proxy/redirect/handler 一律视为不兼容，阻止而非覆盖。
+
+    面板默认 php-cgi-00 块与标准 HttpToHttps 跳转块属于面板固有产物，予以豁免。
+    """
     stripped = strip_owned_block(text, site_id)
+    stripped = strip_panel_php(stripped)
+    stripped = strip_panel_https_redirect(stripped)
     conflicts = []
     for match in _CONFLICT_RE.finditer(stripped):
         line = (match.group(1) + " " + match.group(2)).strip()

@@ -77,7 +77,11 @@ def _succeeded(result):
 
 def _message(result):
     if isinstance(result, dict):
-        return str(result.get("msg") or result.get("message") or "")[:200]
+        msg = result.get("msg") or result.get("message") or ""
+        # aaPanel v2 public.return_message 把文案包在 message.result 里
+        if isinstance(msg, dict):
+            msg = msg.get("result") or ""
+        return str(msg)[:200]
     return ""
 
 
@@ -304,6 +308,14 @@ class SiteOps:
         os.chmod(tmp, 0o644)
         os.replace(tmp, path)
 
+    def _strip_panel_php(self, panel_name):
+        """面板构造器每次生成 conf 都注入 php-cgi-00 处理块；静态站点剥除后回写。"""
+        text = self._read_conf(panel_name)
+        stripped = apache.strip_panel_php(text)
+        if stripped != text:
+            self._write_conf(panel_name, stripped)
+        return stripped
+
     def _require_static(self, record, row):
         if str(row.get("project_type", "")).lower() in ("go", "golang"):
             raise GuardError(CODE_SITE_POLICY_DENIED, "Go 项目请使用项目生命周期命令: " + record["panel_name"])
@@ -422,11 +434,6 @@ class SiteOps:
         if root != root_raw:
             raise GuardError(CODE_INVALID_REQUEST, "站点根目录必须是实际路径（无符号链接）")
         producer = bool(payload.get("producer_bound", False))
-        if producer:
-            if not os.path.isdir(root):
-                raise GuardError(CODE_SITE_PRODUCER_CONFLICT, "producer 根目录不存在: " + root)
-        elif os.path.lexists(root):
-            raise GuardError(CODE_SITE_PRODUCER_CONFLICT, "非 producer 站点的根目录必须不存在: " + root)
         existing_record = _read_json(self._record_path(site_id))
         if existing_record is not None:
             if existing_record["panel_name"] == domain and existing_record["root"] == root:
@@ -435,6 +442,11 @@ class SiteOps:
                     return {"site_id": site_id, "action": "unchanged", "panel_id": int(row["id"]),
                             "panel_name": domain, "root": root, "domains": self._domains_for(row["id"])}
             raise GuardError(CODE_SITE_OWNERSHIP_CONFLICT, "站点 ID 已登记到其他站点: " + site_id)
+        if producer:
+            if not os.path.isdir(root):
+                raise GuardError(CODE_SITE_PRODUCER_CONFLICT, "producer 根目录不存在: " + root)
+        elif os.path.lexists(root):
+            raise GuardError(CODE_SITE_PRODUCER_CONFLICT, "非 producer 站点的根目录必须不存在: " + root)
         rows = self._site_rows(domain)
         marker = self.web.lifecycle._marker(domain, root)
         if rows:
@@ -459,6 +471,7 @@ class SiteOps:
         self._write_manifest(directory, site_id, domain, files)
         self._intent_begin(site_id, key, "site-create", payload)
         panel_id = None
+        root_created = False
         try:
             result = self.web._site_call("AddSite", {
                 "webname": json.dumps({"domain": domain, "domainlist": [], "count": 0}),
@@ -475,12 +488,16 @@ class SiteOps:
                 raise GuardError(CODE_INCOMPATIBLE, "面板创建站点失败: " + _message(result))
             panel_id = int(created["id"])
             if not producer:
+                # 面板 SetPath 要求根目录已存在；空目录由我们创建，失败回滚时回收
+                os.makedirs(root, mode=0o755)
+                root_created = True
                 self._panel_ok(self.web._site_call("SetPath", {"id": panel_id, "path": root}))
                 # 面板 SetSiteRunPath 读取 get.runPath（相对子目录，拼接到 sitePath 后），"/" 即站点根目录本身
                 self._panel_ok(self.web._site_call("SetSiteRunPath", {"id": panel_id, "runPath": "/"}))
                 created = self._owned_row(domain, root)
                 if created is None:
                     raise GuardError(CODE_INCOMPATIBLE, "站点根目录未按预期更新: " + domain)
+            self._strip_panel_php(domain)
             self.control.configtest()
         except Exception as exc:
             detail = apache.bounded_diagnostic(str(exc))
@@ -491,6 +508,8 @@ class SiteOps:
                 self._restore_files(files)
                 if not producer and os.path.isdir(bootstrap) and not os.listdir(bootstrap):
                     os.rmdir(bootstrap)
+                if root_created and os.path.isdir(root) and not os.listdir(root):
+                    os.rmdir(root)
             except Exception:  # noqa: BLE001
                 self._write_blocked(site_id, "site-create", {"stage": "rollback", "error": detail})
                 raise GuardError(CODE_SITE_RECOVERY_FAILED, "创建回滚失败，站点已 blocked",
@@ -549,16 +568,17 @@ class SiteOps:
             for name in add:
                 if name in current:
                     continue
+                # 面板 AddDomain 校验 id/webname(主域名)/domain(新域名) 三个字段
                 self._panel_ok(self.web._site_call("AddDomain", {
-                    "id": panel_id, "siteName": primary,
-                    "webname": json.dumps({"domain": name, "domainlist": [], "count": 0}),
+                    "id": panel_id, "webname": primary, "domain": name,
                 }))
                 done_add.append(name)
             for name in remove:
-                self._panel_ok(self.web._site_call("DelDomain", {"id": panel_id, "siteName": primary,
-                                                                 "domain": name, "port": 80}))
+                self._panel_ok(self.web._site_call("DelDomain", {
+                    "id": panel_id, "webname": primary, "domain": name, "port": 80,
+                }))
                 done_remove.append(name)
-            text = self._read_conf(primary)
+            text = self._strip_panel_php(primary)
             vhosts = apache.parse_vhosts(text)
             for scheme_ports in ((80,), (443,)):
                 names = set()
@@ -573,13 +593,12 @@ class SiteOps:
             detail = apache.bounded_diagnostic(str(exc))
             try:
                 for name in done_add:
-                    self.web._site_call("DelDomain", {"id": panel_id, "siteName": primary,
+                    self.web._site_call("DelDomain", {"id": panel_id, "webname": primary,
                                                       "domain": name, "port": 80})
                 for name in done_remove:
-                    self.web._site_call("AddDomain", {
-                        "id": panel_id, "siteName": primary,
-                        "webname": json.dumps({"domain": name, "domainlist": [], "count": 0}),
-                    })
+                    self.web._site_call("AddDomain", {"id": panel_id, "webname": primary,
+                                                      "domain": name})
+                self._strip_panel_php(primary)
                 self.control.configtest()
                 self.control.reload()
             except Exception:  # noqa: BLE001
@@ -603,7 +622,7 @@ class SiteOps:
         spec = payload.get("spec")
         if not isinstance(spec, dict):
             raise GuardError(CODE_INVALID_REQUEST, "缺少 typed 配置 spec")
-        text = self._read_conf(record["panel_name"])
+        text = self._strip_panel_php(record["panel_name"])
         conflicts = apache.unmanaged_conflicts(text, site_id)
         if conflicts:
             raise GuardError(CODE_SITE_POLICY_DENIED, "存在 unmanaged rewrite/proxy/handler，拒绝覆盖",
@@ -698,7 +717,7 @@ class SiteOps:
                 self._panel_ok(self.web._site_call("HttpToHttps", {"siteName": record["panel_name"]}))
             elif mode_flag is False:
                 self._panel_ok(self.web._site_call("CloseToHttps", {"siteName": record["panel_name"]}))
-            text = self._read_conf(record["panel_name"])
+            text = self._strip_panel_php(record["panel_name"])
             if apache.unmanaged_conflicts(text, site_id):
                 raise GuardError(CODE_SITE_POLICY_DENIED, "证书配置后出现 unmanaged 指令，拒绝继续")
             block = apache.render_block(site_id, record["root"], payload.get("spec") or {})

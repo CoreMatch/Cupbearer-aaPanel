@@ -448,7 +448,8 @@ class SiteOps:
             files = self._backup_files(directory, [self._conf_path(domain)])
             bootstrap = root
         else:
-            bootstrap = os.path.join(self.config.run_dir, "bootstrap", safe_name(site_id))
+            # 面板拒绝 /www/server/ 等关键目录作为站点根目录，bootstrap 放在站点根目录旁
+            bootstrap = root + ".ha-bootstrap"
             if os.path.lexists(bootstrap):
                 raise GuardError(CODE_SITE_PRODUCER_CONFLICT, "bootstrap 目录已存在: " + bootstrap)
             os.makedirs(bootstrap, mode=0o755)

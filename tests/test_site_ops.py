@@ -263,7 +263,7 @@ class CreateTests(SiteOpsBase):
         self.assertEqual(result["action"], "created")
         add = self.panel.actions("AddSite")
         self.assertEqual(len(add), 1)
-        bootstrap = os.path.join(self.cfg.run_dir, "bootstrap", "demo")
+        bootstrap = str(root) + ".ha-bootstrap"
         self.assertEqual(add[0]["path"], bootstrap)
         self.assertEqual(add[0]["version"], "00")
         self.assertEqual(add[0]["ftp"], "false")
